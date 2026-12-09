@@ -128,3 +128,11 @@ npm run build
 ```
 
 Tests use synthetic keys and mocked HTTP responses; they do not contact Factorial.
+
+### Claude Code skill
+
+This repository includes a Claude Code development skill at
+`.claude/skills/factorial-mcp/SKILL.md`. Claude Code can use it when working on this server,
+gateway, admin UI, role-based tools, or MCP prompt skills. It provides repository conventions,
+security boundaries, and validation commands. This contributor skill is separate from the
+role-scoped runtime MCP prompt skills managed by the gateway.
