@@ -4,6 +4,7 @@ import { FactorialApiClient } from './api-client.js';
 import { createHostedHttpServer } from './hosted-server.js';
 import { parseRoleToolAccess } from './role-access.js';
 import { parseRoleSkillAccess, parseSkillCatalog } from './skills.js';
+import { FileSkillConfigStore } from './skill-config-store.js';
 
 const adminKey = process.env['MCP_ADMIN_KEY'];
 if (!adminKey || Buffer.byteLength(adminKey) < 32) {
@@ -17,6 +18,17 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 const roleToolAccess = parseRoleToolAccess(process.env['MCP_ROLE_TOOL_ACCESS']);
 const skills = parseSkillCatalog(process.env['MCP_SKILLS']);
+const roleSkillAccess = parseRoleSkillAccess(
+  process.env['MCP_ROLE_SKILL_ACCESS'],
+  roleToolAccess,
+  skills
+);
+const skillConfig = await FileSkillConfigStore.open(
+  resolve(process.env['MCP_SKILL_CONFIG_PATH'] ?? '.data/skill-config.json'),
+  roleToolAccess,
+  skills,
+  roleSkillAccess
+);
 const server = createHostedHttpServer({
   client: new FactorialApiClient(),
   keyStore: new FileAccessKeyStore(
@@ -24,12 +36,7 @@ const server = createHostedHttpServer({
   ),
   adminKey,
   roleToolAccess,
-  roleSkillAccess: parseRoleSkillAccess(
-    process.env['MCP_ROLE_SKILL_ACCESS'],
-    roleToolAccess,
-    skills
-  ),
-  skills,
+  skillConfig,
   enableWriteTools: process.env['FACTORIAL_ENABLE_WRITE_TOOLS'] === 'true',
 });
 

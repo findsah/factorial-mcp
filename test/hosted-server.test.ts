@@ -10,6 +10,7 @@ import { FactorialApiClient } from '../src/api-client.js';
 import { createHostedHttpServer } from '../src/hosted-server.js';
 import { parseRoleToolAccess } from '../src/role-access.js';
 import { parseRoleSkillAccess, parseSkillCatalog } from '../src/skills.js';
+import { FileSkillConfigStore } from '../src/skill-config-store.js';
 
 describe('hosted MCP access', () => {
   let server: Server | undefined;
@@ -57,6 +58,20 @@ describe('hosted MCP access', () => {
         },
       ])
     );
+    const roleSkillAccess = parseRoleSkillAccess(
+      JSON.stringify({
+        viewer: ['leave_guide'],
+        operator: ['leave_guide', 'payroll_guide'],
+      }),
+      roleToolAccess,
+      skills
+    );
+    const skillConfig = await FileSkillConfigStore.open(
+      join(directory, 'skills.json'),
+      roleToolAccess,
+      skills,
+      roleSkillAccess
+    );
     server = createHostedHttpServer({
       client: new FactorialApiClient({
         apiKey: 'synthetic-production-key',
@@ -65,15 +80,7 @@ describe('hosted MCP access', () => {
       keyStore: store,
       adminKey: 'synthetic-admin-key-with-at-least-32-bytes',
       roleToolAccess,
-      roleSkillAccess: parseRoleSkillAccess(
-        JSON.stringify({
-          viewer: ['leave_guide'],
-          operator: ['leave_guide', 'payroll_guide'],
-        }),
-        roleToolAccess,
-        skills
-      ),
-      skills,
+      skillConfig,
       enableWriteTools: true,
     });
     await new Promise<void>((resolve, reject) => {
@@ -86,8 +93,76 @@ describe('hosted MCP access', () => {
     }
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
+    const uiResponse = await fetch(`${baseUrl}/admin`);
+    expect(uiResponse.status).toBe(200);
+    expect(uiResponse.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(await uiResponse.text()).toContain('InnoOps MCP Control');
+    const scriptResponse = await fetch(`${baseUrl}/admin/app.js`);
+    expect(scriptResponse.status).toBe(200);
+    expect(await scriptResponse.text()).toContain("request('/admin/keys')");
+
     const unauthorized = await fetch(`${baseUrl}/admin/keys`, { method: 'GET' });
     expect(unauthorized.status).toBe(401);
+    const unauthorizedConfig = await fetch(`${baseUrl}/admin/config`);
+    expect(unauthorizedConfig.status).toBe(401);
+    const configResponse = await fetch(`${baseUrl}/admin/config`, {
+      headers: {
+        Authorization: 'Bearer synthetic-admin-key-with-at-least-32-bytes',
+      },
+    });
+    const config = (await configResponse.json()) as {
+      roles: Array<{ role: string; skills: Array<{ id: string }> }>;
+      skills: Array<{ id: string }>;
+      roleSkillAccess: Record<string, string[]>;
+    };
+    expect(config.roles.find(role => role.role === 'viewer')?.skills).toEqual([
+      { id: 'leave_guide', title: 'Leave guide', description: 'Explain the leave request process.' },
+    ]);
+    const updatedSkillConfig = await fetch(`${baseUrl}/admin/skills`, {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer synthetic-admin-key-with-at-least-32-bytes',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        skills: [
+          ...config.skills,
+          {
+            id: 'onboarding_guide',
+            title: 'Onboarding guide',
+            description: 'Guide new employees.',
+            instructions: 'Give clear onboarding steps.',
+          },
+        ],
+        roleSkillAccess: {
+          ...config.roleSkillAccess,
+          viewer: [...config.roleSkillAccess.viewer!, 'onboarding_guide'],
+        },
+      }),
+    });
+    expect(updatedSkillConfig.status).toBe(200);
+    const reopenedSkillConfig = await FileSkillConfigStore.open(
+      join(directory, 'skills.json'),
+      roleToolAccess,
+      new Map(),
+      new Map()
+    );
+    expect(reopenedSkillConfig.getSkills().has('onboarding_guide')).toBe(true);
+    expect([...reopenedSkillConfig.getRoleSkillAccess().get('viewer')!]).toContain(
+      'onboarding_guide'
+    );
+    const invalidSkillConfig = await fetch(`${baseUrl}/admin/skills`, {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer synthetic-admin-key-with-at-least-32-bytes',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        skills: config.skills,
+        roleSkillAccess: { unknown_role: ['leave_guide'] },
+      }),
+    });
+    expect(invalidSkillConfig.status).toBe(400);
 
     const unknownRole = await fetch(`${baseUrl}/admin/keys`, {
       method: 'POST',
@@ -123,6 +198,7 @@ describe('hosted MCP access', () => {
     const viewerPrompts = await client.listPrompts();
     expect(viewerPrompts.prompts.map(prompt => prompt.name)).toEqual([
       'skill_leave_guide',
+      'skill_onboarding_guide',
     ]);
 
     const operatorResponse = await fetch(`${baseUrl}/admin/keys`, {

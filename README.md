@@ -11,8 +11,8 @@ their roles.
   send it to an MCP client or expose it in the InnoOps UI.
 - Each user receives a separate `mcp_...` key for connecting to the gateway's `/mcp` endpoint.
   The raw key is returned only at issuance; the gateway stores only its SHA-256 hash.
-- The InnoOps backend uses `MCP_ADMIN_KEY` to create, list, and revoke user keys. Keep this
-  credential server-side; do not put it in browser code.
+- The InnoOps backend uses `MCP_ADMIN_KEY` to create, list, and revoke user keys. Do not embed it
+  in application code, browser bundles, or persistent browser storage.
 - `MCP_ROLE_TOOL_ACCESS` maps InnoOps roles to the tools they can discover and call. By default,
   `viewer` can read and `operator` may also write. Writes require both the role's permission and
   `FACTORIAL_ENABLE_WRITE_TOOLS=true`.
@@ -46,6 +46,13 @@ storage at the key-store path, and run a single gateway instance; use a shared d
 distributed session strategy before scaling to multiple instances.
 
 ### Provision a user key
+
+The hosted server includes a browser-based admin console at `/admin`. It can issue and revoke
+user keys and show the configured tools and skills for each role. Open it over HTTPS, enter
+`MCP_ADMIN_KEY` when prompted, and sign out when finished. The console keeps the admin credential
+in page memory only and sends it to the protected admin endpoints; it does not save it in browser
+storage. Restrict access to trusted administrators and do not give the admin key to regular MCP
+users.
 
 The InnoOps server should make these calls over HTTPS using its private admin credential. The
 returned key is a one-time secret that the application should show to the user securely.
@@ -81,12 +88,16 @@ MCP_ROLE_SKILL_ACCESS={"analyst":["leave_guide"],"hr_admin":["leave_guide"]}
 ```
 
 MCP exposes these as prompts named `skill_<id>`; only prompts assigned to a user's role are
-registered in that user's session. Skills are disabled unless explicitly assigned. Treat skill
-instructions as trusted configuration and restart/redeploy after changing them.
+registered in that user's session. Skills are disabled unless explicitly assigned. The admin
+console at `/admin` can add and remove skills and change role assignments. Changes are saved to
+`MCP_SKILL_CONFIG_PATH` (default `.data/skill-config.json`) and apply to new MCP sessions; existing
+sessions need to reconnect to see prompt-list changes. Mount persistent storage at this path.
+Environment-based skill values seed the store when no saved config exists. Treat skill instructions
+as trusted configuration.
 
 Only the three Factorial tools currently implemented by this repository can be granted. The skill
-catalog is configuration-backed in this gateway; connect it to the mainframe's authoritative skill
-store if skills need to be created or changed dynamically in the application.
+store is local to one process and requires persistent disk storage; use a shared database before
+running multiple gateway instances.
 
 ## Standalone stdio mode
 
@@ -98,6 +109,10 @@ npm start
 
 Set `FACTORIAL_API_KEY` or `FACTORIAL_TOKEN` in the process environment. The stdio mode is intended
 for trusted local clients; use the hosted gateway for per-user access control.
+
+For a local hosted-mode preview, set `FACTORIAL_API_KEY` and a random `MCP_ADMIN_KEY` of at least
+32 bytes, run `npm run start:hosted`, and open `http://localhost:3000/admin`. A placeholder
+Factorial key can load the console but cannot make successful Factorial API calls.
 
 The API base defaults to `https://api.factorialhr.com` and version `2026-10-01`. Set
 `FACTORIAL_API_VERSION` to another documented `YYYY-MM-DD` version if needed. Check the

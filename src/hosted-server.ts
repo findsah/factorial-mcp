@@ -3,10 +3,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { FileAccessKeyStore } from './access-keys.js';
+import { adminUiHtml, adminUiScript } from './admin-ui.js';
 import { FactorialApiClient } from './api-client.js';
 import { createFactorialMcpServer } from './server.js';
+import {
+  FileSkillConfigStore,
+  SkillConfigValidationError,
+} from './skill-config-store.js';
 import type { RoleToolAccess } from './role-access.js';
-import type { McpSkill } from './skills.js';
 
 const createKeySchema = z
   .object({
@@ -32,8 +36,7 @@ export interface HostedServerOptions {
   keyStore: FileAccessKeyStore;
   adminKey: string;
   roleToolAccess: RoleToolAccess;
-  roleSkillAccess: ReadonlyMap<string, ReadonlySet<string>>;
-  skills: ReadonlyMap<string, McpSkill>;
+  skillConfig: FileSkillConfigStore;
   enableWriteTools: boolean;
 }
 
@@ -47,6 +50,23 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
 
 function sendError(res: ServerResponse, statusCode: number, message: string): void {
   sendJson(res, statusCode, { error: message });
+}
+
+function sendAdminAsset(
+  res: ServerResponse,
+  contentType: string,
+  body: string
+): void {
+  res.writeHead(200, {
+    'Cache-Control': 'no-store',
+    'Content-Type': contentType,
+    'Content-Security-Policy':
+      "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+  });
+  res.end(body);
 }
 
 function bearerToken(req: IncomingMessage): string | undefined {
@@ -122,6 +142,42 @@ export function createHostedHttpServer(options: HostedServerOptions): Server {
 
     if (req.method === 'GET' && pathname === '/admin/keys') {
       sendJson(res, 200, { keys: await options.keyStore.list() });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/admin/config') {
+      const skills = options.skillConfig.getSkills();
+      const roleSkillAccess = options.skillConfig.getRoleSkillAccess();
+      const roles = [...options.roleToolAccess].map(([role, tools]) => ({
+        role,
+        tools: [...tools],
+        skills: [...(roleSkillAccess.get(role) ?? [])].map(skillId => {
+          const skill = skills.get(skillId);
+          if (!skill) {
+            throw new Error(`Role "${role}" references missing skill "${skillId}"`);
+          }
+          return {
+            id: skill.id,
+            title: skill.title,
+            description: skill.description,
+          };
+        }),
+      }));
+      sendJson(res, 200, { roles, ...options.skillConfig.getConfiguration() });
+      return;
+    }
+
+    if (req.method === 'PUT' && pathname === '/admin/skills') {
+      try {
+        await options.skillConfig.replace(await readJsonBody(req));
+      } catch (error) {
+        if (error instanceof SkillConfigValidationError) {
+          sendError(res, 400, error.message);
+          return;
+        }
+        throw error;
+      }
+      sendJson(res, 200, options.skillConfig.getConfiguration());
       return;
     }
 
@@ -212,8 +268,8 @@ export function createHostedHttpServer(options: HostedServerOptions): Server {
         options.client,
         options.enableWriteTools,
         allowedTools,
-        [...(options.roleSkillAccess.get(key.role) ?? [])].map(skillId => {
-          const skill = options.skills.get(skillId);
+        [...(options.skillConfig.getRoleSkillAccess().get(key.role) ?? [])].map(skillId => {
+          const skill = options.skillConfig.getSkills().get(skillId);
           if (!skill) {
             throw new Error(`Role "${key.role}" references missing skill "${skillId}"`);
           }
@@ -252,6 +308,14 @@ export function createHostedHttpServer(options: HostedServerOptions): Server {
         sendJson(res, 200, { status: 'ok' });
         return;
       }
+      if (req.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
+        sendAdminAsset(res, 'text/html; charset=utf-8', adminUiHtml);
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/admin/app.js') {
+        sendAdminAsset(res, 'text/javascript; charset=utf-8', adminUiScript);
+        return;
+      }
       if (url.pathname.startsWith('/admin/')) {
         await handleAdminRequest(req, res, url.pathname);
         return;
@@ -266,6 +330,8 @@ export function createHostedHttpServer(options: HostedServerOptions): Server {
       if (!res.headersSent) {
         if (error instanceof HttpRequestError) {
           sendError(res, error.statusCode, error.message);
+        } else if (error instanceof SkillConfigValidationError) {
+          sendError(res, 400, error.message);
         } else {
           sendError(res, 500, 'Internal server error');
         }
