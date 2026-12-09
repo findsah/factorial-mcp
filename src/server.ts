@@ -5,6 +5,8 @@ import {
   FactorialApiError,
 } from './api-client.js';
 import { FACTORIAL_RESOURCE_CATALOG, FACTORIAL_RESOURCE_EXAMPLES } from './resources.js';
+import type { FactorialToolName } from './role-access.js';
+import type { McpSkill } from './skills.js';
 
 const queryValue = z.union([
   z.string(),
@@ -37,47 +39,55 @@ function errorResult(error: unknown) {
 
 export function createFactorialMcpServer(
   client: FactorialApiClient,
-  enableWriteTools = false
+  enableWriteTools = false,
+  allowedTools?: ReadonlySet<FactorialToolName>,
+  skills: readonly McpSkill[] = []
 ): McpServer {
   const server = new McpServer({ name: 'factorial-mcp', version: '0.1.0' });
+  const isAllowed = (name: FactorialToolName) =>
+    allowedTools === undefined || allowedTools.has(name);
 
-  server.registerTool(
-    'factorial_api_catalog',
-    {
-      description:
-        'List broad Factorial API areas and example resource paths. Use the official API reference for exact endpoint parameters and required permissions.',
-      inputSchema: {},
-    },
-    async () =>
-      textResult({
-        apiVersion: process.env['FACTORIAL_API_VERSION'] ?? '2026-10-01',
-        documentation: 'https://apidoc.factorialhr.com/reference',
-        areas: FACTORIAL_RESOURCE_CATALOG,
-        resourceExamples: FACTORIAL_RESOURCE_EXAMPLES,
-      })
-  );
-
-  server.registerTool(
-    'factorial_read_resource',
-    {
-      description:
-        'Read a Factorial API resource. Supply an exact resource path from the Factorial API docs and optional query parameters.',
-      inputSchema: {
-        endpoint: z.string().describe('Path beginning with /resources/, e.g. /resources/employees/employees'),
-        query: z.record(queryValue).optional().describe('Factorial endpoint query parameters'),
+  if (isAllowed('factorial_api_catalog')) {
+    server.registerTool(
+      'factorial_api_catalog',
+      {
+        description:
+          'List broad Factorial API areas and example resource paths. Use the official API reference for exact endpoint parameters and required permissions.',
+        inputSchema: {},
       },
-    },
-    async ({ endpoint, query }) => {
-      try {
-        const result = await client.request('GET', endpoint, query);
-        return textResult(result);
-      } catch (error) {
-        return errorResult(error);
-      }
-    }
-  );
+      async () =>
+        textResult({
+          apiVersion: process.env['FACTORIAL_API_VERSION'] ?? '2026-10-01',
+          documentation: 'https://apidoc.factorialhr.com/reference',
+          areas: FACTORIAL_RESOURCE_CATALOG,
+          resourceExamples: FACTORIAL_RESOURCE_EXAMPLES,
+        })
+    );
+  }
 
-  if (enableWriteTools) {
+  if (isAllowed('factorial_read_resource')) {
+    server.registerTool(
+      'factorial_read_resource',
+      {
+        description:
+          'Read a Factorial API resource. Supply an exact resource path from the Factorial API docs and optional query parameters.',
+        inputSchema: {
+          endpoint: z.string().describe('Path beginning with /resources/, e.g. /resources/employees/employees'),
+          query: z.record(queryValue).optional().describe('Factorial endpoint query parameters'),
+        },
+      },
+      async ({ endpoint, query }) => {
+        try {
+          const result = await client.request('GET', endpoint, query);
+          return textResult(result);
+        } catch (error) {
+          return errorResult(error);
+        }
+      }
+    );
+  }
+
+  if (enableWriteTools && isAllowed('factorial_write_resource')) {
     server.registerTool(
       'factorial_write_resource',
       {
@@ -97,6 +107,24 @@ export function createFactorialMcpServer(
           return errorResult(error);
         }
       }
+    );
+  }
+
+  for (const skill of skills) {
+    server.registerPrompt(
+      `skill_${skill.id}`,
+      {
+        title: skill.title,
+        description: skill.description,
+      },
+      async () => ({
+        messages: [
+          {
+            role: 'user',
+            content: { type: 'text', text: skill.instructions },
+          },
+        ],
+      })
     );
   }
 
