@@ -129,6 +129,13 @@ npm run build
 
 Tests use synthetic keys and mocked HTTP responses; they do not contact Factorial.
 
+### Git hooks and CI
+
+Installing dependencies with `npm install` configures Husky. The pre-commit hook runs typecheck,
+tests, and the build; a failed check blocks the commit. GitHub Actions runs the same checks on
+pull requests and pushes to `main` or `master`. The CI workflow is the shared verification gate;
+configure its `CI / Verify (Node.js 22)` check as required in GitHub branch protection.
+
 ### Claude Code skill
 
 This repository includes a Claude Code development skill at
